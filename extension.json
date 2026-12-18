@@ -1,0 +1,34 @@
+{
+  "name": "timer-ghost",
+  "version": "1.0.0",
+  "command_name": "timer-ghost",
+  "extension_author": "Kazuma Matsumoto",
+  "original_author": "Kazuma Matsumoto",
+  "repo_url": "https://github.com/y637F9QQ2x/timer-ghost",
+  "help": "Local shellcode execution via Timer2-to-IOCP ring-0 kernel delivery chain.",
+  "long_help": "Execute shellcode locally using an undocumented Timer2 -> WaitCompletionPacket -> IOCP kernel delivery path.\n\nThe chain creates a high-resolution Timer2 kernel object, links it to an I/O Completion Port via a WaitCompletionPacket bridge, and dequeues the completion to invoke the shellcode. Shellcode is staged through a strict W^X anonymous section (RW write, unmap, RX remap).\n\nArguments:\n  shellcode (file, required): Raw x64 shellcode bytes\n  delay_ms (int, optional): Delay in milliseconds before timer fires (default: 100)\n\nUsage:\n  timer-ghost /path/to/shellcode.bin\n  timer-ghost /path/to/shellcode.bin 200\n\nRequires Windows 10 1803+ or Windows 11. x64 only.",
+  "entrypoint": "go",
+  "depends_on": "coff-loader",
+  "init": "",
+  "files": [
+    {
+      "os": "windows",
+      "arch": "amd64",
+      "path": "timer_ghost.x64.o"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "shellcode",
+      "desc": "Raw x64 shellcode bytes",
+      "type": "file",
+      "optional": false
+    },
+    {
+      "name": "delay_ms",
+      "desc": "Delay in milliseconds before timer fires (default: 100)",
+      "type": "int",
+      "optional": true
+    }
+  ]
+}
