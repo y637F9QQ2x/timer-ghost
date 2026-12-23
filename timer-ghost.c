@@ -1,28 +1,34 @@
 /*
  * timer-ghost.c -- Timer2-to-IOCP ring-0 delivery for local shellcode execution.
  *
- * Novel primitive chain discovered through original reverse engineering on
- * Windows 11 Pro Build 26300 (ntoskrnl.exe, BN MCP):
+ * Timer2-to-IOCP delivery chain, mapped through reverse engineering on
+ * Windows 11 Pro Build 26300 (ntoskrnl.exe, BN MCP).  The kernel path is
+ * not new: the Windows thread pool and the Go runtime link the same three
+ * objects, and PoolParty's TP_TIMER variant (2023) used it cross-process.
+ * This is a process-local version; the contribution is the kernel map:
  *
  *   1. NtCreateTimer2 (TIMER2_ATTRIBUTE_HIGH_RESOLUTION, 0x4) -- creates
- *      a Timer2 kernel object (DISPATCHER_HEADER type 0x19) that bypasses
- *      the coalescing tolerance imposed on standard timers.  High-resolution
- *      Timer2 objects use the ExTimer2 object type and fire via KiExpireTimer2
- *      with microsecond precision.  No ETW-TI event is generated for Timer2
+ *      a Timer2 kernel object (DISPATCHER_HEADER type 0x19).  With the
+ *      high-resolution attribute the kernel raises the system clock rate so
+ *      the timer fires close to its due time via KiExpireTimer2: up to about
+ *      a millisecond late but never early, where a default-resolution timer
+ *      can be off by about 15 ms.  No ETW-TI event is generated for Timer2
  *      creation or arming.
  *
  *   2. WaitCompletionPacket (IopWaitCompletionPacketObjectType, 0x70 bytes)
  *      links the Timer2's DISPATCHER_HEADER wait list to an I/O Completion
  *      Port.  On timer expiration, KiExpireTimer2 walks the wait block list,
- *      finds the WCP entry (wait block type 0x402), and calls
+ *      finds the WCP entry (wait block type 0x02), and calls
  *      KiInsertQueueInternal to push the completion directly into the IOCP's
  *      KQUEUE -- entirely in ring 0 at DISPATCH_LEVEL.  This path NEVER
  *      calls NtSetIoCompletion or IoSetIoCompletion, bypassing all user-mode
  *      NtSetIoCompletion hooks.
  *
- *   3. Anonymous pagefile-backed section with RW->unmap->RX remap provides
- *      strict W^X shellcode staging.  No page is ever simultaneously
- *      writable and executable.
+ *   3. Anonymous pagefile-backed section with RW->unmap->RX remap stages
+ *      the shellcode.  No page is mapped writable and executable at the same
+ *      time, but the section is created PAGE_EXECUTE_READWRITE and its handle
+ *      still permits a writable mapping, so this is not an enforced W^X
+ *      policy.
  *
  * ETW-TI event summary (entire chain):
  *   NtCreateTimer2            : NONE
@@ -35,15 +41,18 @@
  *   NtRemoveIoCompletion      : NONE
  *   NtCreateSection (anon)    : NONE
  *   NtMapViewOfSection (RW)   : NONE
- *   NtMapViewOfSection (RX)   : EtwTiLogMapViewOfSection (1 event, unavoidable)
+ *   NtMapViewOfSection (RX)   : map-view event, ID 8 (1 event, unavoidable;
+ *                               not raised for image/DLL loads)
  *   NtUnmapViewOfSection      : NONE
  *   ---
  *   TOTAL: 1 ETW-TI event
  *
  * Kernel object trace: Timer2 + WaitCompletionPacket + IoCompletionPort --
- * a triple never created by known offensive tooling.  The executing thread
- * blocks on NtRemoveIoCompletion (a natural thread-pool wait pattern),
- * indistinguishable from legitimate IOCP-based I/O handling.
+ * a triple the Windows thread pool and the Go runtime also link inside one
+ * process, so the object set alone is not distinctive; the CompletionKey at
+ * WCP+0x30 is.  The executing thread blocks on NtRemoveIoCompletion, the
+ * call GetQueuedCompletionStatus makes, which matches a program reading its
+ * own IOCP (the thread pool instead waits through a worker factory).
  *
  * What is NOT generated:
  *   - No new thread creation (NtCreateThreadEx)
@@ -57,7 +66,8 @@
  *   1. binary: raw x64 shellcode bytes
  *   2. int:    delay in milliseconds before execution (optional, default 100)
  *
- * x64 only.  Windows 10 1803+ / Windows 11 (Timer2 APIs).
+ * x64 only.  Timer2 system calls present since Windows 8.1; tested on
+ * Windows 11 Pro Build 26300.
  */
 
 #include <windows.h>
@@ -321,8 +331,9 @@ void go(char *args, int len)
     }
 
     /* Step 5: NtMapViewOfSection -- RX remap (execution view).
-     * ETW-TI: EtwTiLogMapViewOfSection fires (1 event -- unavoidable
-     * for any executable section mapping, including legitimate DLL loads). */
+     * ETW-TI: the map-view event (ID 8) fires (1 event -- unavoidable for an
+     * executable view of a non-image section; image/DLL loads do not raise
+     * it). */
     baseRX = NULL;
     viewSz = 0;
     st = ISYSCALL10(&sce_mv,
@@ -356,8 +367,9 @@ void go(char *args, int len)
      * Non-IR (Attributes = HIGH_RESOLUTION only) avoids the SID
      * membership check in ExpCheckIRTimerAccess.  The WaitCompletionPacket
      * delivery mechanism is IDENTICAL for IR and non-IR Timer2 objects --
-     * both fire through KiExpireTimer2.  High-resolution avoids the
-     * coalescing tolerance that could delay execution by up to 15ms.
+     * both fire through KiExpireTimer2.  High-resolution raises the clock
+     * rate so the timer fires close to its due time (up to about 1ms late),
+     * instead of the roughly 15ms a default-resolution timer can be off.
      *
      * Kernel creates ExTimer2 object (0xA8 bytes, DISPATCHER_HEADER
      * type 0x19) via ObCreateObjectEx + KeInitializeTimer2.
@@ -439,8 +451,9 @@ void go(char *args, int len)
      *
      * DueTime is relative (negative = relative to current time, in
      * 100-nanosecond intervals).  Period = NULL for one-shot.
-     * T2_SET_PARAMETERS.NoWakeTolerance = 0 means no coalescing --
-     * the timer fires at exactly the specified time.
+     * T2_SET_PARAMETERS.NoWakeTolerance = 0 wakes the processor at the due
+     * time; with the high-resolution attribute the timer fires close to its
+     * due time (up to about 1ms late).
      *
      * When the timer expires:
      *   KiExpireTimer2 (DPC at DISPATCH_LEVEL)
