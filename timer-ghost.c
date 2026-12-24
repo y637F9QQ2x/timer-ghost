@@ -2,7 +2,7 @@
  * timer-ghost.c -- Timer2-to-IOCP ring-0 delivery for local shellcode execution.
  *
  * Timer2-to-IOCP delivery chain, mapped through reverse engineering on
- * Windows 11 Pro Build 26300 (ntoskrnl.exe, BN MCP).  The kernel path is
+ * Windows 11 Pro Build 26300 (ntoskrnl.exe).  The kernel path is
  * not new: the Windows thread pool and the Go runtime link the same three
  * objects, and PoolParty's TP_TIMER variant (2023) used it cross-process.
  * This is a process-local version; the contribution is the kernel map:
