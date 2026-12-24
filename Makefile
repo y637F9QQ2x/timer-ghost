@@ -4,8 +4,8 @@ NAME    := timer_ghost
 SRC     := timer-ghost.c
 COMMON  := common
 
-CC_X64  := C:/msys64/mingw64/bin/x86_64-w64-mingw32-gcc
-STRIP64 := C:/msys64/mingw64/bin/objcopy --strip-unneeded '--remove-section=.rdata$$zzz'
+CC_X64  ?= x86_64-w64-mingw32-gcc
+STRIP64 ?= objcopy --strip-unneeded '--remove-section=.rdata$$zzz'
 
 CFLAGS  := -I$(COMMON) -Os -fno-jump-tables -fno-asynchronous-unwind-tables -c -DBOF
 WARN    := -Wall -Wextra
